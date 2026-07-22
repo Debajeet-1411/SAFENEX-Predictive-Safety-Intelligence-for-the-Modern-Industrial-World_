@@ -1,0 +1,932 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SAFENEX — The Next Generation of Industrial Safety</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{background:#000;overflow:hidden;font-family:monospace;}
+  #controls{
+    position:fixed;top:0;left:0;width:100%;
+    display:flex;gap:8px;padding:6px 14px;
+    background:rgba(0,0,0,0.88);backdrop-filter:blur(4px);
+    z-index:100;align-items:center;
+    border-bottom:1px solid #223;
+  }
+  button{background:#101820;color:#5aa0d8;border:1px solid #2a4a6a;padding:4px 12px;cursor:pointer;font-size:11px;border-radius:3px;font-family:monospace;}
+  button:hover{background:#1a2f44;}
+  #zoom-info{color:#334;font-size:10px;margin-left:8px;}
+  #status-bar{
+    position:fixed;bottom:0;left:0;width:100%;
+    padding:4px 14px;background:rgba(0,0,0,0.88);
+    color:#334;font-size:9px;z-index:100;
+    border-top:1px solid #112;display:flex;gap:16px;align-items:center;
+  }
+  .sb-item{color:#446;}
+  .sb-val{color:#668;margin-left:4px;}
+  canvas{display:block;image-rendering:pixelated;cursor:grab;}
+  canvas:active{cursor:grabbing;}
+</style>
+</head>
+<body>
+<div id="controls">
+  <button onclick="zoomBtn(1.25)">+ Zoom</button>
+  <button onclick="zoomBtn(0.8)">− Zoom</button>
+  <button onclick="resetView()">Reset</button>
+  <button onclick="toggleGrid()">NavGrid</button>
+  <span id="zoom-info">Scroll=zoom · Drag=pan</span>
+</div>
+<canvas id="c"></canvas>
+<div id="status-bar">
+  <span class="sb-item">CYCLE:<span class="sb-val" id="sb-cycle">RUNNING</span></span>
+  <span class="sb-item">WORKERS:<span class="sb-val">30 active</span></span>
+  <span class="sb-item">TRUCK:<span class="sb-val" id="sb-truck">Awaiting</span></span>
+  <span style="margin-left:auto;color:#223;">SAFENEX STEEL PLANT — DIGITAL TWIN v2.1</span>
+</div>
+<script>
+// ═══════════════════════════════════════════
+// CANVAS SETUP
+// ═══════════════════════════════════════════
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+function resize(){ canvas.width=window.innerWidth; canvas.height=window.innerHeight; }
+window.addEventListener('resize',resize); resize();
+
+const W=2560, H=1440; // 16:9
+
+let scale=Math.min(window.innerWidth/W,(window.innerHeight-28)/H)*0.82;
+let ox=(window.innerWidth-W*scale)/2;
+let oy=((window.innerHeight-28)-H*scale)/2+28;
+let dragging=false, lastX,lastY, showGrid=false;
+
+canvas.addEventListener('wheel',e=>{e.preventDefault();zoomAt(e.deltaY<0?1.12:0.9,e.clientX,e.clientY);},{passive:false});
+canvas.addEventListener('mousedown',e=>{dragging=true;lastX=e.clientX;lastY=e.clientY;});
+canvas.addEventListener('mouseup',()=>dragging=false);
+canvas.addEventListener('mouseleave',()=>dragging=false);
+canvas.addEventListener('mousemove',e=>{ if(!dragging)return; ox+=e.clientX-lastX;oy+=e.clientY-lastY;lastX=e.clientX;lastY=e.clientY; });
+function zoomAt(f,cx,cy){ const ns=Math.max(0.1,Math.min(8,scale*f)); ox=cx-(cx-ox)*(ns/scale); oy=cy-(cy-oy)*(ns/scale); scale=ns; }
+function zoomBtn(f){zoomAt(f,canvas.width/2,canvas.height/2);}
+function resetView(){ scale=Math.min(canvas.width/W,(canvas.height-28)/H)*0.82; ox=(canvas.width-W*scale)/2; oy=((canvas.height-28)-H*scale)/2+28; }
+function toggleGrid(){showGrid=!showGrid;}
+
+// ═══════════════════════════════════════════
+// ASSETS
+// ═══════════════════════════════════════════
+function img(src){ const i=new Image(); i.src=src; return i; }
+const wRed=img('../src/assets/worker/worker_red.png');
+const wBlue=img('../src/assets/worker/worker_blue.png');
+const wGreen=img('../src/assets/worker/worker_green.png');
+const wYellow=img('../src/assets/worker/worker_yellow.png');
+
+// Machinery images — mapped to zones
+const mImg={
+  m01:img('../src/assets/machinery/m01.png'),
+  m02:img('../src/assets/machinery/m02.png'),
+  m03:img('../src/assets/machinery/m03.png'),
+  m04:img('../src/assets/machinery/m04.png'),
+  m05:img('../src/assets/machinery/m05 blasterwice.png'),
+  m06:img('../src/assets/machinery/m06 Blovid.png'),
+  m07:img('../src/assets/machinery/m07 cal augota.png'),
+  m08:img('../src/assets/machinery/m08 brp storagee.png'),
+  m09:img('../src/assets/machinery/m09 b area.png'),
+  m10:img('../src/assets/machinery/m10 conpressor unit.png'),
+  m11:img('../src/assets/machinery/m11 consin unit.png'),
+  m12:img('../src/assets/machinery/m12 gas meeting shop.png'),
+  m13:img('../src/assets/machinery/m13_toads_statsion.png'),
+  m14c:img('../src/assets/machinery/m14_loobie_craine.png'),
+  m14l:img('../src/assets/machinery/m14_looming_vil.png'),
+  m15:img('../src/assets/machinery/m15_power_point.png'),
+  m16:img('../src/assets/machinery/m16_maintanance_noishp.png'),
+  m17:img('../src/assets/machinery/m17.png'),
+};
+
+// ── Floor / Wall tile assets (GBA style) ──
+const tFloor    = img('../src/assets/Floor/Only_floor.png');
+const tUpWall   = img('../src/assets/Floor/upwall.png');
+const tDownWall = img('../src/assets/Floor/down_wall.png');
+const tRightWall= img('../src/assets/Floor/right_wall.png');
+const tBothWall = img('../src/assets/Floor/leeft_right_both_wall.png');
+const tCornerLU = img('../src/assets/Floor/left_up_corner.png');
+const tCornerRU = img('../src/assets/Floor/right_up_corner.png');
+const tCornerLD = img('../src/assets/Floor/left-low_corner.png');
+const tCornerRD = img('../src/assets/Floor/right_low_corner.png');
+const tHBrick   = img('../src/assets/Floor/horizontal_brick.png');
+const tVBrick   = img('../src/assets/Floor/vertical brick.png');
+const tTopBrick = img('../src/assets/Floor/top bricks.png');
+const tTileset  = img('../src/assets/Floor/Floor_Tileset.png');
+
+// ── Cargo / box sprites ──
+const cargoBox   = [1,2,3,4].map(n=>img(`../src/assets/box_1/box_1_${n}.png`));
+const cargoMini1 = [1,2,3,4].map(n=>img(`../src/assets/mini_box_1/mini_box_1_${n}.png`));
+const cargoMini2 = [1,2,3,4].map(n=>img(`../src/assets/mini_box_2/mini_box_2_${n}.png`));
+const chest      = [1,2,3,4].map(n=>img(`../src/assets/chest/chest_${n}.png`));
+const chestOpen  = [1,2,3,4].map(n=>img(`../src/assets/chest/chest_open_${n}.png`));
+const miniChest  = [1,2,3,4].map(n=>img(`../src/assets/mini_chest/mini_chest_${n}.png`));
+const miniChestO = [1,2,3,4].map(n=>img(`../src/assets/mini_chest/mini_chest_open_${n}.png`));
+
+// ═══════════════════════════════════════════
+// DRAW PRIMITIVES
+// ═══════════════════════════════════════════
+const fr=(x,y,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,w,h);};
+const sr=(x,y,w,h,c,lw=1)=>{ctx.strokeStyle=c;ctx.lineWidth=lw;ctx.strokeRect(x+.5,y+.5,w-1,h-1);};
+const ln=(x1,y1,x2,y2,c,lw=1)=>{ctx.strokeStyle=c;ctx.lineWidth=lw;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();};
+const circ=(x,y,r,c,fill=true)=>{ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);if(fill){ctx.fillStyle=c;ctx.fill();}else{ctx.strokeStyle=c;ctx.stroke();}};
+const drawImg=(img,x,y,w,h)=>{ if(img.complete&&img.naturalWidth>0) ctx.drawImage(img,x,y,w,h); };
+
+// ── GBA Tiled floor fill ──
+const TILE=16; // tile render size
+function drawFloor(x,y,w,h){
+  if(tFloor.complete&&tFloor.naturalWidth>0){
+    // tile the floor PNG across the whole room interior
+    ctx.save();
+    ctx.beginPath();ctx.rect(x,y,w,h);ctx.clip();
+    const tw=tFloor.naturalWidth||16, th=tFloor.naturalHeight||16;
+    for(let row=0;row<=Math.ceil(h/TILE);row++)
+      for(let col=0;col<=Math.ceil(w/TILE);col++)
+        ctx.drawImage(tFloor,x+col*TILE,y+row*TILE,TILE,TILE);
+    ctx.restore();
+  } else {
+    // Fallback: dark checkerboard
+    for(let r=0;r<Math.ceil(h/TILE);r++)
+      for(let c=0;c<Math.ceil(w/TILE);c++){
+        ctx.fillStyle=(r+c)%2===0?'#0a0a0c':'#18120c';
+        ctx.fillRect(x+c*TILE,y+r*TILE,TILE,TILE);
+      }
+  }
+}
+
+// ── GBA Tiled walls (use brick wall PNGs around room perimeter) ──
+const W_THICK=16;
+function drawWalls(x,y,w,h,zid){
+  const bc=ZONE_COLORS[zid]||'#3a3a50';
+  const T=W_THICK;
+  // Determine which tiles are loaded
+  const hasWall=tUpWall.complete&&tUpWall.naturalWidth>0;
+
+  // Helper: tile a PNG strip
+  const tileStrip=(ti,sx,sy,sw,sh)=>{
+    if(!ti.complete||!ti.naturalWidth) return;
+    ctx.save();ctx.beginPath();ctx.rect(sx,sy,sw,sh);ctx.clip();
+    for(let c=0;c<=Math.ceil(sw/T);c++)
+      for(let r=0;r<=Math.ceil(sh/T);r++)
+        ctx.drawImage(ti,sx+c*T,sy+r*T,T,T);
+    ctx.restore();
+  };
+
+  // Top wall strip
+  tileStrip(tUpWall,  x+T,  y,     w-T*2, T);
+  // Bottom wall strip
+  tileStrip(tDownWall,x+T,  y+h-T, w-T*2, T);
+  // Left wall strip
+  tileStrip(tVBrick,  x,    y+T,   T,     h-T*2);
+  // Right wall strip
+  tileStrip(tVBrick,  x+w-T,y+T,   T,     h-T*2);
+  // Corners
+  if(tCornerLU.complete&&tCornerLU.naturalWidth>0) ctx.drawImage(tCornerLU,x,y,T,T);
+  if(tCornerRU.complete&&tCornerRU.naturalWidth>0) ctx.drawImage(tCornerRU,x+w-T,y,T,T);
+  if(tCornerLD.complete&&tCornerLD.naturalWidth>0) ctx.drawImage(tCornerLD,x,y+h-T,T,T);
+  if(tCornerRD.complete&&tCornerRD.naturalWidth>0) ctx.drawImage(tCornerRD,x+w-T,y+h-T,T,T);
+
+  // Fallback: colored border if tiles not loaded
+  if(!hasWall){
+    ctx.fillStyle='#2a2a38';
+    ctx.fillRect(x,y,w,T);ctx.fillRect(x,y+h-T,w,T);
+    ctx.fillRect(x,y,T,h);ctx.fillRect(x+w-T,y,T,h);
+  }
+  // Zone color accent line inside wall
+  ctx.strokeStyle=bc;ctx.lineWidth=1.5;
+  ctx.strokeRect(x+T+0.5,y+T+0.5,w-T*2-1,h-T*2-1);
+}
+
+// Zone label — large and always visible
+function drawZoneLabel(x,y,w,zid,name,role){
+  const T=W_THICK;
+  const bc=ZONE_COLORS[zid]||'#445566';
+  // dark banner inside top wall
+  ctx.fillStyle='rgba(0,0,0,0.88)';
+  ctx.fillRect(x+T+2,y+T+2,w-T*2-4,34);
+  ctx.strokeStyle=bc;ctx.lineWidth=1.5;
+  ctx.strokeRect(x+T+2,y+T+2,w-T*2-4,34);
+  // Zone ID
+  ctx.fillStyle=bc;ctx.font='bold 14px monospace';ctx.textAlign='left';
+  ctx.fillText(zid,x+T+8,y+T+17);
+  // name
+  ctx.fillStyle='#ddd';ctx.font='bold 11px monospace';
+  ctx.fillText(name,x+T+40,y+T+17);
+  // role
+  ctx.fillStyle='#667788';ctx.font='9px monospace';
+  ctx.fillText(role,x+T+8,y+T+32);
+  ctx.textAlign='left';
+}
+
+// ═══════════════════════════════════════════
+// ZONE LAYOUT  2560×1440  (factory 0–1900, road 1900–2560)
+// ═══════════════════════════════════════════
+// Each zone has: x,y,w,h, wall thickness of 8px
+// Corridors: horizontal at y=440,770,1080; vertical at x=500,980,1460
+const WALL=8;
+const CORR_H=22; // corridor height/width
+const CORR_V=22;
+
+const ZONES={
+  Z1: {x:0,   y:0,   w:480, h:435, name:'Coke Oven Battery',    role:'Coke Production'},
+  Z2: {x:522, y:0,   w:448, h:435, name:'Blast Furnace',        role:'Iron Making'},
+  Z3: {x:1002,y:0,   w:448, h:435, name:'By-Product Recovery',  role:'Gas & Tar Recovery'},
+  Z4: {x:1452,y:0,   w:448, h:435, name:'Coal Handling Area',   role:'Raw Material Input'},
+  Z5: {x:0,   y:462, w:240, h:303, name:'Gas Holder Area',      role:'Gas Storage'},
+  Z6: {x:262, y:462, w:458, h:303, name:'Steel Melting Shop',   role:'BOF Steelmaking'},
+  Z7: {x:762, y:462, w:458, h:303, name:'Continuous Casting',   role:'Slab / Billet Cast'},
+  Z8: {x:1262,y:462, w:428, h:303, name:'Rolling Mill',         role:'Hot Rolling'},
+  Z9: {x:0,   y:792, w:240, h:283, name:'Power Plant',          role:'Captive Power'},
+  Z10:{x:262, y:792, w:308, h:283, name:'Maintenance Workshop',  role:'Equipment Repair'},
+  Z11:{x:612, y:792, w:348, h:283, name:'Central Warehouse',    role:'Finished Goods'},
+  Z12:{x:1002,y:792, w:248, h:283, name:'Scrap Yard',           role:'Scrap Processing'},
+  Z13:{x:1292,y:792, w:298, h:283, name:'Water Treatment',      role:'Effluent Management'},
+  Z14:{x:1692,y:0,   w:208, h:1080,name:'Control Room & Admin', role:'Operations HQ'},
+  Z15:{x:0,   y:1102,w:648, h:333, name:'Railway Loading Bay',  role:'Material Transport'},
+  Z16:{x:700, y:1102,w:448, h:333, name:'Finished Goods Storage',role:'Dispatch & Storage'},
+  Z17:{x:1200,y:1102,w:248, h:333, name:'Truck Parking Area',   role:'Logistics Hub'},
+  Z18:{x:1500,y:1102,w:192, h:333, name:'Fire Station',         role:'Emergency Response'},
+  Z19:{x:1752,y:1102,w:148, h:333, name:'Emergency Assembly',   role:'Safety Muster Point'},
+};
+
+const ZONE_COLORS={
+  Z1:'#ff6633',Z2:'#ff8800',Z3:'#ffcc00',Z4:'#aabb88',
+  Z5:'#bb44ee',Z6:'#ff4488',Z7:'#44aaff',Z8:'#ff4466',
+  Z9:'#88ccff',Z10:'#44ffaa',Z11:'#ffaa44',Z12:'#4488ff',
+  Z13:'#ff8844',Z14:'#aaffee',Z15:'#cc88ff',Z16:'#ffee44',
+  Z17:'#ff99aa',Z18:'#ff3333',Z19:'#44ff88',
+};
+
+// Corridors (horizontal + vertical) — dark blue
+const CORRIDORS_H=[
+  {x:0,  y:440, w:1900,h:CORR_H},
+  {x:0,  y:770, w:1900,h:CORR_H},
+  {x:0,  y:1080,w:1900,h:CORR_H},
+];
+const CORRIDORS_V=[
+  {x:500, y:0,  w:CORR_V,h:1102},
+  {x:980, y:0,  w:CORR_V,h:1102},
+  {x:1460,y:0,  w:CORR_V,h:1102},
+  {x:1690,y:0,  w:CORR_V,h:1440},
+];
+
+// ═══════════════════════════════════════════
+// NAVMESH
+// ═══════════════════════════════════════════
+const GS=16;
+const GCOLS=Math.ceil(W/GS), GROWS=Math.ceil(H/GS);
+const navGrid=Array.from({length:GCOLS},()=>new Uint8Array(GROWS));
+
+function mark(x,y,w,h,v=1){
+  const x0=Math.max(0,Math.floor(x/GS)), y0=Math.max(0,Math.floor(y/GS));
+  const x1=Math.min(GCOLS-1,Math.ceil((x+w)/GS)), y1=Math.min(GROWS-1,Math.ceil((y+h)/GS));
+  for(let i=x0;i<x1;i++) for(let j=y0;j<y1;j++) navGrid[i][j]=v;
+}
+
+// Wall thickness used for navmesh is inherited from global WALL
+
+// Mark all zone interiors walkable (inset from walls + label header)
+for(const [id,z] of Object.entries(ZONES)) mark(z.x+WALL+2,z.y+WALL+40,z.w-WALL*2-4,z.h-WALL-42);
+// Mark corridors
+for(const c of CORRIDORS_H) mark(c.x,c.y,c.w,c.h);
+for(const c of CORRIDORS_V) mark(c.x,c.y,c.w,c.h);
+// Road walkable for truck
+mark(1910,0,650,H);
+
+// ═══════════════════════════════════════════
+// CARGO OBJECTS — placed in zone corners
+// Each item: {x,y,w,h,sprites,open,conveyor}
+//   conveyor: {axis:'h'|'v', x0,y0,len, speed}
+// ═══════════════════════════════════════════
+const CARGO_ITEMS=[
+  // Z1 Coke Battery — boxes in left/right corners
+  {x:30,  y:360, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:50,  y:360, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:440, y:340, w:20,h:20, sprites:chest,      open:false},
+  {x:440, y:365, w:20,h:20, sprites:miniChest,  open:false},
+  // Z1 conveyor belt cargo
+  {x:80,  y:380, w:16,h:16, sprites:cargoMini1, conveyor:{axis:'h',x0:80,y0:380,len:280,speed:28}},
+
+  // Z2 Blast Furnace — slag containers
+  {x:544, y:380, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:568, y:380, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:940, y:350, w:20,h:20, sprites:chest,      open:true},
+
+  // Z3 By-Product — chemical drums (chests)
+  {x:1020,y:360, w:20,h:20, sprites:chest,      open:false},
+  {x:1045,y:360, w:20,h:20, sprites:chest,      open:false},
+  {x:1070,y:360, w:20,h:20, sprites:miniChest,  open:true},
+  {x:1395,y:370, w:18,h:18, sprites:cargoMini2, open:false},
+  {x:1415,y:370, w:18,h:18, sprites:cargoMini2, open:false},
+
+  // Z4 Coal Handling — big boxes
+  {x:1475,y:380, w:22,h:22, sprites:cargoBox,   open:false},
+  {x:1500,y:380, w:22,h:22, sprites:cargoBox,   open:false},
+  {x:1860,y:360, w:22,h:22, sprites:cargoBox,   open:false},
+  // Z4 conveyor
+  {x:1520,y:400, w:16,h:16, sprites:cargoMini2, conveyor:{axis:'h',x0:1520,y0:400,len:300,speed:32}},
+
+  // Z5 Gas Holder — mini boxes
+  {x:22,  y:700, w:16,h:16, sprites:cargoMini1, open:false},
+  {x:40,  y:700, w:16,h:16, sprites:cargoMini1, open:false},
+
+  // Z6 Steel Melting — steel container chests
+  {x:280, y:690, w:22,h:22, sprites:chest,      open:false},
+  {x:305, y:690, w:22,h:22, sprites:chest,      open:true},
+  {x:680, y:700, w:18,h:18, sprites:miniChest,  open:false},
+  // Z6 conveyor
+  {x:340, y:720, w:16,h:16, sprites:cargoMini2, conveyor:{axis:'h',x0:340,y0:720,len:260,speed:22}},
+
+  // Z7 Continuous Casting
+  {x:785, y:700, w:18,h:18, sprites:cargoBox,   open:false},
+  {x:808, y:700, w:18,h:18, sprites:cargoBox,   open:false},
+  {x:1180,y:700, w:18,h:18, sprites:miniChest,  open:false},
+
+  // Z8 Rolling Mill
+  {x:1282,y:700, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:1640,y:660, w:20,h:20, sprites:chest,      open:false},
+  // Z8 conveyor
+  {x:1310,y:720, w:16,h:16, sprites:cargoMini1, conveyor:{axis:'h',x0:1310,y0:720,len:300,speed:35}},
+
+  // Z9 Power Plant
+  {x:22,  y:990, w:16,h:16, sprites:cargoMini2, open:false},
+  {x:40,  y:990, w:16,h:16, sprites:cargoMini2, open:false},
+
+  // Z10 Maintenance
+  {x:285, y:1030,w:18,h:18, sprites:chest,      open:false},
+  {x:308, y:1030,w:18,h:18, sprites:chest,      open:true},
+  {x:540, y:1010,w:18,h:18, sprites:miniChest,  open:false},
+
+  // Z11 Central Warehouse — stacks of boxes
+  {x:635, y:960, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:659, y:960, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:683, y:960, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:635, y:982, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:659, y:982, w:20,h:20, sprites:cargoBox,   open:false},
+  {x:900, y:960, w:20,h:20, sprites:chest,      open:false},
+  {x:900, y:982, w:20,h:20, sprites:chest,      open:true},
+  // Z11 conveyor
+  {x:640, y:1030,w:16,h:16, sprites:cargoMini1, conveyor:{axis:'h',x0:640,y0:1030,len:280,speed:20}},
+
+  // Z12 Scrap Yard — mini boxes
+  {x:1020,y:1000,w:16,h:16, sprites:cargoMini2, open:false},
+  {x:1040,y:1000,w:16,h:16, sprites:cargoMini2, open:false},
+  {x:1060,y:1000,w:16,h:16, sprites:cargoMini2, open:false},
+
+  // Z13 Water Treatment
+  {x:1310,y:1010,w:16,h:16, sprites:cargoMini1, open:false},
+  {x:1540,y:980, w:16,h:16, sprites:cargoMini1, open:false},
+
+  // Z15 Railway Loading Bay — large boxes
+  {x:22,  y:1210,w:24,h:24, sprites:cargoBox,   open:false},
+  {x:50,  y:1210,w:24,h:24, sprites:cargoBox,   open:false},
+  {x:80,  y:1210,w:24,h:24, sprites:cargoBox,   open:false},
+  {x:22,  y:1238,w:24,h:24, sprites:cargoBox,   open:false},
+  {x:50,  y:1238,w:24,h:24, sprites:cargoBox,   open:false},
+  {x:600, y:1200,w:20,h:20, sprites:chest,      open:false},
+  {x:600, y:1222,w:20,h:20, sprites:chest,      open:true},
+  // Z15 conveyor
+  {x:120, y:1250,w:16,h:16, sprites:cargoMini2, conveyor:{axis:'h',x0:120,y0:1250,len:460,speed:30}},
+
+  // Z16 Finished Goods Storage — packed rows
+  {x:720, y:1200,w:22,h:22, sprites:cargoBox,   open:false},
+  {x:746, y:1200,w:22,h:22, sprites:cargoBox,   open:false},
+  {x:772, y:1200,w:22,h:22, sprites:cargoBox,   open:false},
+  {x:798, y:1200,w:22,h:22, sprites:cargoBox,   open:false},
+  {x:720, y:1226,w:22,h:22, sprites:cargoBox,   open:false},
+  {x:746, y:1226,w:22,h:22, sprites:cargoBox,   open:false},
+  {x:1100,y:1200,w:20,h:20, sprites:chest,      open:false},
+  {x:1100,y:1224,w:20,h:20, sprites:chest,      open:true},
+
+  // Z17 Truck Parking
+  {x:1222,y:1210,w:18,h:18, sprites:cargoMini1, open:false},
+  {x:1244,y:1210,w:18,h:18, sprites:cargoMini1, open:false},
+  {x:1400,y:1250,w:18,h:18, sprites:cargoMini2, open:false},
+
+  // Z18 Fire Station — equipment chests
+  {x:1522,y:1380,w:16,h:16, sprites:miniChest,  open:false},
+  {x:1540,y:1380,w:16,h:16, sprites:miniChest,  open:false},
+  {x:1666,y:1380,w:16,h:16, sprites:miniChest,  open:true},
+
+  // Z19 Emergency Assembly
+  {x:1775,y:1380,w:16,h:16, sprites:miniChest,  open:false},
+  {x:1795,y:1380,w:16,h:16, sprites:cargoMini2, open:false},
+];
+
+// Block cargo positions in navmesh (workers route around them)
+for(const c of CARGO_ITEMS){
+  if(!c.conveyor) mark(c.x-2,c.y-2,c.w+4,c.h+4,0);
+}
+
+// ── Draw cargo objects ──
+function drawAllCargo(){
+  const t=Date.now()/1000;
+  for(const c of CARGO_ITEMS){
+    if(c.conveyor){
+      // Animated conveyor cargo
+      const cv=c.conveyor;
+      const travel=(t*cv.speed)%cv.len;
+      let cx,cy;
+      if(cv.axis==='h'){ cx=cv.x0+travel; cy=cv.y0; }
+      else              { cx=cv.x0;        cy=cv.y0+travel; }
+      const spr=c.sprites[Math.floor(t*2)%c.sprites.length];
+      if(spr.complete&&spr.naturalWidth>0) ctx.drawImage(spr,cx,cy,c.w,c.h);
+      else { ctx.fillStyle='#553311';ctx.fillRect(cx,cy,c.w,c.h); }
+    } else {
+      // Static cargo
+      const spr=c.open ? c.sprites[Math.floor(t*0.4)%c.sprites.length]
+                       : c.sprites[0];
+      if(spr.complete&&spr.naturalWidth>0) ctx.drawImage(spr,c.x,c.y,c.w,c.h);
+      else { ctx.fillStyle=c.open?'#664400':'#442200'; ctx.fillRect(c.x,c.y,c.w,c.h); }
+    }
+  }
+}
+
+// A*
+function aStar(sx,sy,ex,ey){
+  const snap=(cx,cy)=>{
+    let nx=Math.floor(cx/GS), ny=Math.floor(cy/GS);
+    if(nx<0||nx>=GCOLS||ny<0||ny>=GROWS||!navGrid[nx][ny]){
+      let best=null,bd=9999;
+      for(let di=-4;di<=4;di++) for(let dj=-4;dj<=4;dj++){
+        const ni=nx+di,nj=ny+dj;
+        if(ni>=0&&ni<GCOLS&&nj>=0&&nj<GROWS&&navGrid[ni][nj]){
+          const d=Math.abs(di)+Math.abs(dj);
+          if(d<bd){bd=d;best=[ni,nj];}
+        }
+      }
+      if(best) return best; return null;
+    }
+    return [nx,ny];
+  };
+  const ss=snap(sx,sy), es=snap(ex,ey);
+  if(!ss||!es) return [];
+  const h=(x1,y1,x2,y2)=>Math.abs(x1-x2)+Math.abs(y1-y2);
+  const key=(x,y)=>x*10000+y;
+  let open=[{x:ss[0],y:ss[1],g:0,f:h(ss[0],ss[1],es[0],es[1]),p:null}];
+  const closed=new Set();
+  for(let iter=0;iter<4000&&open.length;iter++){
+    open.sort((a,b)=>a.f-b.f);
+    const cur=open.shift();
+    if(cur.x===es[0]&&cur.y===es[1]){
+      const path=[];let n=cur;
+      while(n){path.push({x:n.x*GS+GS/2,y:n.y*GS+GS/2});n=n.p;}
+      return path.reverse();
+    }
+    const ck=key(cur.x,cur.y);
+    if(closed.has(ck)) continue;
+    closed.add(ck);
+    for(const [dx,dy] of [[0,-1],[0,1],[-1,0],[1,0]]){
+      const nx=cur.x+dx,ny=cur.y+dy;
+      if(nx<0||nx>=GCOLS||ny<0||ny>=GROWS||!navGrid[nx][ny]||closed.has(key(nx,ny))) continue;
+      const ng=cur.g+1;
+      const ex2=open.find(o=>o.x===nx&&o.y===ny);
+      if(!ex2) open.push({x:nx,y:ny,g:ng,f:ng+h(nx,ny,es[0],es[1]),p:cur});
+      else if(ng<ex2.g){ex2.g=ng;ex2.f=ng+h(nx,ny,es[0],es[1]);ex2.p=cur;}
+    }
+  }
+  return [];
+}
+
+// ═══════════════════════════════════════════
+// WORKERS
+// ═══════════════════════════════════════════
+const WORKER_DATA=[
+  {id:1, name:'Marcus Vance',     zone:'Z1', role:'Production Operator',    spr:wRed,   tasks:['Monitor Coke Ovens','Extract Raw Materials']},
+  {id:2, name:'Elena Rostova',    zone:'Z1', role:'Material Handler',       spr:wRed,   tasks:['Load Conveyor','Move Fuel Blocks']},
+  {id:3, name:'Logan Briggs',     zone:'Z2', role:'Production Operator',    spr:wRed,   tasks:['Manage Cooling','Check Temp Arrays']},
+  {id:4, name:'Zhao Feng',        zone:'Z2', role:'Smelter Chief',          spr:wRed,   tasks:['Cycle Furnace','Track Molten Flow']},
+  {id:5, name:'Arthur Pendelton', zone:'Z2', role:'Slag Technician',        spr:wRed,   tasks:['Clear Debris','Remove Slag']},
+  {id:6, name:'Kira Tanaka',      zone:'Z3', role:'Agglomeration Tech',     spr:wRed,   tasks:['Blend Ore Mix','Feed Hoppers']},
+  {id:7, name:'Jaxson Reed',      zone:'Z3', role:'Conveyor Loader',        spr:wRed,   tasks:['Load Sinter Cake','Check Belt']},
+  {id:8, name:'Dr. Simone Aris',  zone:'Z9', role:'Gas Separation Eng.',    spr:wBlue,  tasks:['Calibrate Units','Check O2']},
+  {id:9, name:'Victor Cross',     zone:'Z9', role:'Pressure Analyst',       spr:wBlue,  tasks:['Inspect Pipes','Check Leaks']},
+  {id:10,name:'Naomi King',       zone:'Z14',role:'High Voltage Elec.',     spr:wBlue,  tasks:['Route Power','Monitor Grid']},
+  {id:11,name:'Caleb Miller',     zone:'Z14',role:'Grid Monitor',           spr:wBlue,  tasks:['Run Diagnostics','Log Events']},
+  {id:12,name:'Frank Castle',     zone:'Z13',role:'Filtration Tech',        spr:wBlue,  tasks:['Sample Water','Test PH']},
+  {id:13,name:'Chloe Frazer',     zone:'Z13',role:'Pump Mechanic',          spr:wBlue,  tasks:['Maintain Valves','Service Pump']},
+  {id:14,name:'Isaac Clarke',     zone:'Z9', role:'Systems Engineer',       spr:wBlue,  tasks:['Check Compressor','Bleed Lines']},
+  {id:15,name:'Cmdr. Reyes',      zone:'Z14',role:'Operations Director',    spr:wBlue,  tasks:['Issue Alerts','Coordinate']},
+  {id:16,name:'Penny Polendina',  zone:'Z14',role:'Systems Dispatcher',     spr:wBlue,  tasks:['Monitor Pipelines','Update Logs']},
+  {id:17,name:'Miles Morales',    zone:'Z10',role:'Lead Machinist',         spr:wBlue,  tasks:['Repair Equipment','Calibrate']},
+  {id:18,name:'Gwen Stacy',       zone:'Z10',role:'Tooling Specialist',     spr:wBlue,  tasks:['Organize Components','Inspect Tools']},
+  {id:19,name:'Diesel Johnson',   zone:'Z15',role:'Logistics Engineer',     spr:wBlue,  tasks:['Manage Freight','Check Rail']},
+  {id:20,name:'Ripley Vance',     zone:'Z15',role:'Crane Operator',         spr:wBlue,  tasks:['Unload Materials','Operate Crane']},
+  {id:21,name:'Winston Smith',    zone:'Z11',role:'Inventory Clerk',        spr:wBlue,  tasks:['Sort Output','Log Inventory']},
+  {id:22,name:'Lara Croft',       zone:'Z11',role:'Supply Handler',         spr:wBlue,  tasks:['Palletize Crates','Stack Racks']},
+  {id:23,name:'Dr. Ziegler',      zone:'Z18',role:'Chief Medical Officer',  spr:wGreen, tasks:['Patch Injuries','Monitor Health']},
+  {id:24,name:'Leon Kennedy',     zone:'Z14',role:'Tactical Patrol',        spr:wGreen, tasks:['Walk Perimeter','Check Tags']},
+  {id:25,name:'Chris Redfield',   zone:'Z14',role:'Monitoring Officer',     spr:wGreen, tasks:['Monitor CCTV','Check Safety']},
+  {id:26,name:'Gordon Freeman',   zone:'Z12',role:'Hazmat Inspector',       spr:wGreen, tasks:['Inspect Voids','Use Geiger']},
+  {id:27,name:'Dallas Adams',     zone:'Z12',role:'Safety Standby',         spr:wGreen, tasks:['Monitor Air','Watch Tunnels']},
+  {id:28,name:'Nathan Drake',     zone:'Z19',role:'Field Supervisor',       spr:wGreen, tasks:['Onboard Mechanics','Log Entry']},
+  {id:29,name:'Samus Aran',       zone:'Z19',role:'Specialized Welder',     spr:wRed,   tasks:['Fabricate Plating','Weld Joints']},
+  {id:30,name:'Solid Snake',      zone:'Z19',role:'Pipefitter Intern',      spr:wYellow,tasks:['Fit Pipes','Assist Welder']},
+];
+
+const W_IDLE='IDLE', W_WALK='WALK', W_WORK='WORK';
+const WORKER_SIZE=32;
+const WORKER_SPEED=18; // slower
+
+class Worker{
+  constructor(d){
+    Object.assign(this,d);
+    const z=ZONES[d.zone];
+    this.x=z.x+WALL+20+Math.random()*(z.w-WALL*2-40);
+    this.y=z.y+WALL+60+Math.random()*(z.h-WALL-80);
+    this.state=W_IDLE;
+    this.path=[]; this.taskTimer=0; this.idleTimer=1+Math.random()*2;
+    this.facingLeft=false;
+    // GBA 2-frame bob: frame 0=normal, frame 1=squish 0.8
+    this.bobFrame=0; this.bobTimer=0; this.BOB_INTERVAL=0.22;
+    this.curTask=null;
+  }
+  update(dt){
+    // 2-frame bob (only while walking or working)
+    if(this.state!==W_IDLE){
+      this.bobTimer+=dt;
+      if(this.bobTimer>=this.BOB_INTERVAL){ this.bobTimer=0; this.bobFrame=1-this.bobFrame; }
+    } else {
+      this.bobFrame=0; this.bobTimer=0;
+    }
+
+    if(this.state===W_IDLE){
+      this.idleTimer-=dt;
+      if(this.idleTimer<=0) this._assignTask();
+    } else if(this.state===W_WALK){
+      if(this.path.length>0){
+        const t=this.path[0];
+        const dx=t.x-this.x, dy=t.y-this.y;
+        const dist=Math.hypot(dx,dy);
+        if(Math.abs(dx)>2) this.facingLeft=dx<0;
+        const step=WORKER_SPEED*dt;
+        if(dist<=step){ this.x=t.x; this.y=t.y; this.path.shift(); }
+        else { this.x+=dx/dist*step; this.y+=dy/dist*step; }
+      } else {
+        this.state=W_WORK; this.taskTimer=3+Math.random()*7;
+      }
+    } else {
+      this.taskTimer-=dt;
+      if(this.taskTimer<=0){ this.state=W_IDLE; this.idleTimer=0.5+Math.random()*2; }
+    }
+  }
+  _assignTask(){
+    const z=ZONES[this.zone];
+    const tx=z.x+WALL+20+Math.random()*(z.w-WALL*2-40);
+    const ty=z.y+WALL+60+Math.random()*(z.h-WALL-80);
+    this.curTask=this.tasks[Math.floor(Math.random()*this.tasks.length)];
+    const p=aStar(this.x,this.y,tx,ty);
+    if(p.length>1){ this.path=p; this.state=W_WALK; }
+    else { this.state=W_WORK; this.taskTimer=2+Math.random()*4; }
+  }
+  draw(){
+    // 2-frame: frame0 = 1.0 scale, frame1 = 0.8 scale (squish)
+    const s=this.bobFrame===0?1.0:0.8;
+    const ds=WORKER_SIZE*s;
+    const drawX=this.x-ds/2;
+    const drawY=this.y-ds*0.85;
+
+    ctx.save();
+    if(this.facingLeft){
+      ctx.translate(this.x*2,0);
+      ctx.scale(-1,1);
+    }
+    if(this.spr.complete&&this.spr.naturalWidth>0){
+      ctx.drawImage(this.spr,drawX,drawY,ds,ds);
+    } else {
+      circ(this.x,this.y,8,'#888');
+    }
+    ctx.restore();
+
+    // Status indicator dot
+    const dc=this.state===W_WORK?'#00ff88':this.state===W_WALK?'#ffcc00':'#334455';
+    circ(this.x+12,this.y-ds*0.85-3,3,dc);
+
+    // Name label — below feet to avoid head overlap
+    const labelY=this.y+6;
+    ctx.font='bold 8px monospace';ctx.textAlign='center';
+    const nw=ctx.measureText(this.name.split(' ')[0]).width;
+    ctx.fillStyle='rgba(0,0,0,0.82)';
+    ctx.fillRect(this.x-nw/2-3,labelY,nw+6,10);
+    ctx.fillStyle='#ddeeff';
+    ctx.fillText(this.name.split(' ')[0],this.x,labelY+8);
+
+    // Task label (only while working)
+    if(this.curTask&&this.state!==W_IDLE){
+      const tw=ctx.measureText(this.curTask).width;
+      ctx.font='7px monospace';
+      ctx.fillStyle='rgba(0,0,0,0.75)';
+      ctx.fillRect(this.x-tw/2-2,labelY+11,tw+4,9);
+      ctx.fillStyle='#ffdd88';ctx.textAlign='center';
+      ctx.fillText(this.curTask,this.x,labelY+18);
+    }
+  }
+}
+
+// ═══════════════════════════════════════════
+// TRUCK — comes from right, moves VERTICALLY down road
+// ═══════════════════════════════════════════
+class Truck{
+  constructor(){ this._reset(); this.cycleN=0; }
+  _reset(){
+    // Road is at x≈1950 (center of road column)
+    this.x=1950; this.y=-120;  // start above the map
+    this.state='ARRIVING'; this.timer=0; this.anim=0;
+    // Destination: Z17 Truck Parking Area top edge
+    this.destY=ZONES.Z17.y+20;
+  }
+  update(dt){
+    this.anim+=dt;
+    if(this.state==='ARRIVING'){
+      const spd=140;
+      this.y+=spd*dt;
+      if(this.y>=this.destY){this.y=this.destY;this.state='UNLOADING';this.timer=12;}
+    } else if(this.state==='UNLOADING'){
+      this.timer-=dt;
+      if(this.timer<=0) this.state='DEPARTING';
+    } else {
+      this.y-=140*dt;
+      if(this.y<-200){this.cycleN++;this.state='WAITING';this.timer=5;}
+    }
+    if(this.state==='WAITING'){this.timer-=dt;if(this.timer<=0)this._reset();}
+    document.getElementById('sb-truck').textContent=
+      `${this.state} | Cycle #${this.cycleN+1}`;
+    document.getElementById('sb-cycle').textContent=
+      this.state==='UNLOADING'?'UNLOADING RAW MATERIALS':'RUNNING';
+  }
+  draw(){
+    const x=this.x, y=this.y;
+    // Truck body (top-down style for vertical road)
+    // cab (front = bottom when going down)
+    ctx.fillStyle='#cc2200';
+    ctx.fillRect(x-22,y+40,44,36);   // cab
+    ctx.fillStyle='#dd3311';
+    ctx.fillRect(x-22,y,44,44);      // trailer
+    ctx.strokeStyle='#ff4422';ctx.lineWidth=1.5;
+    ctx.strokeRect(x-22,y,44,80);
+    // windshield
+    ctx.fillStyle='rgba(100,180,255,0.35)';
+    ctx.fillRect(x-14,y+43,28,14);
+    // cargo panels on trailer
+    for(let row=0;row<3;row++) ctx.fillRect(x-18,y+2+row*13,36,11);
+    // unloading pulse
+    if(this.state==='UNLOADING'){
+      const a=(Math.sin(this.anim*4)+1)/2;
+      ctx.fillStyle=`rgba(255,160,0,${a*0.6})`;
+      ctx.fillRect(x-22,y,44,44);
+      ctx.fillStyle='#fff';ctx.font='bold 8px monospace';ctx.textAlign='center';
+      ctx.fillText('UNLOADING',x,y+25);
+    }
+    // wheels (top-down)
+    for(const [wx,wy] of [[x-22,y+8],[x+18,y+8],[x-22,y+30],[x+18,y+30],[x-22,y+55],[x+18,y+55],[x-22,y+70],[x+18,y+70]]){
+      ctx.fillStyle='#111';ctx.fillRect(wx-4,wy-3,8,6);
+    }
+    // headlights (bottom of cab = direction of travel)
+    if(this.state==='ARRIVING'){
+      ctx.fillStyle='rgba(255,255,180,0.8)';
+      ctx.fillRect(x-18,y+72,10,6);ctx.fillRect(x+8,y+72,10,6);
+    }
+    // tail lights (departing going up)
+    if(this.state==='DEPARTING'){
+      ctx.fillStyle='rgba(255,50,50,0.8)';
+      ctx.fillRect(x-18,y+72,10,6);ctx.fillRect(x+8,y+72,10,6);
+    }
+    // Label
+    ctx.fillStyle='rgba(0,0,0,0.75)';ctx.fillRect(x-45,y-18,90,12);
+    ctx.fillStyle='#ffcc00';ctx.font='bold 8px monospace';ctx.textAlign='center';
+    ctx.fillText('RAW MATERIAL TRUCK',x,y-7);
+  }
+}
+
+// ═══════════════════════════════════════════
+// EXTERIOR: ROAD + TREES
+// ═══════════════════════════════════════════
+function drawExterior(){
+  // Green area background
+  fr(1900,0,W-1900,H,'#081008');
+
+  // ── Road (dark blue) centered at x≈1950 ──
+  const roadX=1910, roadW=90;
+  fr(roadX,0,roadW,H,'#0a0f1a');
+  // Road edge lines
+  fr(roadX,0,3,H,'#1a2a1a');
+  fr(roadX+roadW-3,0,3,H,'#1a2a1a');
+  // Center dashes
+  ctx.strokeStyle='rgba(200,180,0,0.35)';ctx.lineWidth=2;
+  ctx.setLineDash([24,16]);
+  ln(roadX+roadW/2,0,roadX+roadW/2,H,'rgba(200,180,0,0.35)',2);
+  ctx.setLineDash([]);
+  // Road label
+  ctx.fillStyle='rgba(100,130,255,0.2)';ctx.font='bold 10px monospace';ctx.textAlign='center';
+  ctx.save();ctx.translate(roadX+roadW/2,H/2);ctx.rotate(-Math.PI/2);
+  ctx.fillText('DELIVERY ROAD',0,0);ctx.restore();
+
+  // ── Trees ──
+  for(let ty=30;ty<H;ty+=52){
+    for(const tx of [2020,2080,2140,2200,2260,2320,2380,2440,2500]){
+      if(tx>W-10) continue;
+      // trunk
+      fr(tx-3,ty+10,6,14,'#2a1808');
+      // canopy layers
+      circ(tx,ty,13,'#072007');
+      circ(tx-5,ty+4,9,'#0a2a0a');
+      circ(tx+4,ty+5,9,'#0a2a0a');
+      circ(tx,ty-4,9,'#0d300d');
+    }
+  }
+
+  // ── Factory fence ──
+  fr(1900,0,6,H,'#222a20');
+  for(let fy=0;fy<H;fy+=18){
+    fr(1902,fy,4,12,'#1a2218');
+  }
+  // Gate
+  fr(1900,ZONES.Z17.y+80,14,60,'#cc8800');
+  fr(1900,ZONES.Z17.y+80,14,3,'#aa6600');
+  fr(1900,ZONES.Z17.y+137,14,3,'#aa6600');
+  ctx.fillStyle='rgba(255,180,0,0.4)';ctx.fillRect(1914,ZONES.Z17.y+100,40,20);
+  ctx.fillStyle='#ffcc00';ctx.font='bold 7px monospace';ctx.textAlign='center';
+  ctx.fillText('GATE',1934,ZONES.Z17.y+113);
+}
+
+// ═══════════════════════════════════════════
+// MAIN MAP DRAW
+// ═══════════════════════════════════════════
+function drawMap(){
+  // Black background
+  fr(0,0,W,H,'#000');
+
+  // Exterior
+  drawExterior();
+
+  // Factory floor base
+  fr(0,0,1900,H,'#111');
+
+  // Draw corridors with GBA brick tiles + dark overlay
+  const _tileCorr=(ti,x,y,w,h)=>{
+    if(ti.complete&&ti.naturalWidth>0){
+      ctx.save();ctx.beginPath();ctx.rect(x,y,w,h);ctx.clip();
+      for(let c2=0;c2<=Math.ceil(w/TILE);c2++)
+        for(let r2=0;r2<=Math.ceil(h/TILE);r2++)
+          ctx.drawImage(ti,x+c2*TILE,y+r2*TILE,TILE,TILE);
+      ctx.restore();
+    } else { fr(x,y,w,h,'#080c14'); }
+    ctx.fillStyle='rgba(4,8,20,0.55)';ctx.fillRect(x,y,w,h);
+  };
+  for(const c of CORRIDORS_H) _tileCorr(tHBrick,c.x,c.y,c.w,c.h);
+  for(const c of CORRIDORS_V) _tileCorr(tVBrick,c.x,c.y,c.w,c.h);
+  // Center walk lines
+  for(const c of CORRIDORS_H){ ctx.setLineDash([10,10]);ln(c.x,c.y+c.h/2,c.x+c.w,c.y+c.h/2,'rgba(100,140,255,0.18)',1);ctx.setLineDash([]); }
+  for(const c of CORRIDORS_V){ ctx.setLineDash([10,10]);ln(c.x+c.w/2,c.y,c.x+c.w/2,c.y+c.h,'rgba(100,140,255,0.18)',1);ctx.setLineDash([]); }
+
+
+  // ── Draw each zone ──
+  for(const [zid,z] of Object.entries(ZONES)){
+    // Checkerboard floor inside zone (inset from walls)
+    drawFloor(z.x+WALL,z.y+WALL,z.w-WALL*2,z.h-WALL*2);
+    // thick walls
+    drawWalls(z.x,z.y,z.w,z.h,zid);
+    // zone label
+    drawZoneLabel(z.x,z.y,z.w,zid,z.name,z.role);
+  }
+
+  // ── Machinery ──
+  // Z1: Coke Oven Battery — m01
+  { const z=ZONES.Z1; drawImg(mImg.m01,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-16,z.h-WALL-100); }
+
+  // Z2: Blast Furnace — m02 (furnace body) + m14l (casting tower)
+  { const z=ZONES.Z2;
+    drawImg(mImg.m02,z.x+WALL+10,z.y+WALL+52,160,z.h-WALL-100);
+    drawImg(mImg.m14l,z.x+z.w-WALL-160,z.y+WALL+52,140,z.h-WALL-100); }
+
+  // Z3: By-Product Recovery — m03 + m06 + m08
+  { const z=ZONES.Z3;
+    drawImg(mImg.m03,z.x+WALL+8,z.y+WALL+52,120,z.h-WALL-100);
+    drawImg(mImg.m06,z.x+WALL+140,z.y+WALL+52,160,z.h-WALL-100);
+    drawImg(mImg.m08,z.x+z.w-WALL-160,z.y+WALL+52,150,z.h-WALL-100); }
+
+  // Z4: Coal Handling — m05 + m07
+  { const z=ZONES.Z4;
+    drawImg(mImg.m07,z.x+WALL+10,z.y+WALL+52,200,z.h-WALL-100);
+    drawImg(mImg.m05,z.x+z.w-WALL-210,z.y+WALL+80,200,z.h-WALL-140); }
+
+  // Z5: Gas Holder — m09
+  { const z=ZONES.Z5;
+    drawImg(mImg.m09,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-16,z.h-WALL-100); }
+
+  // Z6: Steel Melting Shop — m10 + m12
+  { const z=ZONES.Z6;
+    drawImg(mImg.m12,z.x+WALL+10,z.y+WALL+52,210,z.h-WALL-100);
+    drawImg(mImg.m10,z.x+z.w-WALL-200,z.y+WALL+70,190,z.h-WALL-130); }
+
+  // Z7: Continuous Casting — m11 + m14c
+  { const z=ZONES.Z7;
+    drawImg(mImg.m11,z.x+WALL+8,z.y+WALL+52,230,z.h-WALL-100);
+    drawImg(mImg.m14c,z.x+z.w-WALL-170,z.y+WALL+52,150,z.h-WALL-100); }
+
+  // Z8: Rolling Mill — m11 (used as rolling stand, similar machinery)
+  { const z=ZONES.Z8; drawImg(mImg.m11,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-16,z.h-WALL-100); }
+
+  // Z9: Power Plant — m15
+  { const z=ZONES.Z9; drawImg(mImg.m15,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-16,z.h-WALL-100); }
+
+  // Z10: Maintenance Workshop — m16
+  { const z=ZONES.Z10; drawImg(mImg.m16,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-16,z.h-WALL-100); }
+
+  // Z11: Central Warehouse — m13 (forklift) + m17 (conveyor)
+  { const z=ZONES.Z11;
+    drawImg(mImg.m17,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-16,100);
+    drawImg(mImg.m13,z.x+WALL+8,z.y+WALL+160,120,80); }
+
+  // Z12: Scrap Yard — m04 (tanks used as scrap piles)
+  { const z=ZONES.Z12; drawImg(mImg.m04,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-16,z.h-WALL-100); }
+
+  // Z13: Water Treatment — m04
+  { const z=ZONES.Z13; drawImg(mImg.m04,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-16,z.h-WALL-100); }
+
+  // Z15: Railway — m13 (forklift at bay) + conveyor
+  { const z=ZONES.Z15;
+    drawImg(mImg.m13,z.x+z.w-WALL-130,z.y+WALL+52,120,80);
+    drawImg(mImg.m17,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-150,80); }
+
+  // Z16: Finished Goods Storage — m17 + m13
+  { const z=ZONES.Z16;
+    drawImg(mImg.m17,z.x+WALL+8,z.y+WALL+52,z.w-WALL*2-16,80);
+    drawImg(mImg.m13,z.x+WALL+8,z.y+WALL+160,120,80); }
+
+  // Z14: Control Room — animated console (canvas drawn)
+  { const z=ZONES.Z14;
+    const t=Date.now()/600;
+    for(let s=0;s<5;s++){
+      const sy=z.y+WALL+60+s*130;
+      if(sy+80>z.y+z.h-WALL) break;
+      fr(z.x+WALL+8,sy,z.w-WALL*2-16,80,'#001122');sr(z.x+WALL+8,sy,z.w-WALL*2-16,80,'#334455');
+      for(let r=0;r<5;r++){fr(z.x+WALL+10,sy+4+r*14,(z.w-WALL*2-20)*((r===2?0.4:0.8)+Math.sin(t+r+s)*0.15),'rgba(0,200,80,0.25)');}
+    } }
+
+  // ── Global pipe runs ──
+  { const py=6;
+    fr(0,py-3,1900,7,'#cc5500');fr(0,py+5,1900,7,'#1a6622');fr(0,py+13,1900,7,'#1a3d88');
+    for(const vx of [400,800,1200,1600]){
+      fr(vx-5,py-5,10,28,'#3a4a5a');sr(vx-5,py-5,10,28,'#4a5a6a');
+    } }
+
+  // ── All cargo items (boxes, chests, conveyor loads) ──
+  drawAllCargo();
+
+
+  // ── CCTV indicators ──
+  for(const [cx,cy] of [[80,50],[540,50],[1020,50],[1500,50],[200,490],[800,490],[1300,490],[200,820],[700,820],[200,1140]]){
+    fr(cx-5,cy-3,10,6,'#223344');sr(cx-5,cy-3,10,6,'#445566');
+    const blink=Math.sin(Date.now()/800+cx)>0;
+    circ(cx,cy+3,3,blink?'#ff2200':'#440000');
+  }
+
+  // ── Watermark ──
+  ctx.fillStyle='rgba(60,80,110,0.07)';ctx.font='bold 22px monospace';ctx.textAlign='center';
+  ctx.fillText('SAFENEX INDUSTRIAL STEEL PLANT',950,730);
+
+  // ── Debug navgrid ──
+  if(showGrid){
+    for(let i=0;i<GCOLS;i++) for(let j=0;j<GROWS;j++){
+      if(navGrid[i][j]){ctx.strokeStyle='rgba(255,100,0,0.15)';ctx.lineWidth=.3;ctx.strokeRect(i*GS,j*GS,GS,GS);}
+    }
+  }
+}
+
+// ═══════════════════════════════════════════
+// INIT
+// ═══════════════════════════════════════════
+const workers=WORKER_DATA.map(d=>new Worker(d));
+const truck=new Truck();
+
+// ═══════════════════════════════════════════
+// GAME LOOP
+// ═══════════════════════════════════════════
+let lastT=0;
+function loop(ts){
+  const dt=Math.min((ts-lastT)/1000,0.05); lastT=ts;
+
+  workers.forEach(w=>w.update(dt));
+  truck.update(dt);
+
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle='#000';ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  ctx.save();
+  ctx.translate(ox,oy);
+  ctx.scale(scale,scale);
+
+  drawMap();
+  truck.draw();
+  workers.forEach(w=>w.draw());
+
+  ctx.restore();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

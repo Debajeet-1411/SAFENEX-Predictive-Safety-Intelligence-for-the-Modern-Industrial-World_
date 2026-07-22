@@ -1,0 +1,40 @@
+# Environments & Dependencies
+myenv/
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Build & Dist
+dist/
+build/
+*.egg-info/
+.next/
+out/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Large 3D Raw Assets & CAD Archives
+*.obj
+*.mtl
+*.7z
+*.zip
+*.rar
+*.rsInfo
+src/factory/
+src/textures/
+frontend/assets/factory/
+
+
